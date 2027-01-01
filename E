@@ -1,0 +1,480 @@
+-- Tuso Hub — full (aim, ESP, FOV, auto armor/bandage, rejoin, server hop, hide, E keybind)
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local Camera = Workspace.CurrentCamera
+local LP = Players.LocalPlayer
+local UIS = game:GetService("UserInputService")
+local TS = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local VIM = game:GetService("VirtualInputManager")
+
+local CONFIG = {
+    aim = { enabled = false, predict = true, smooth = 0.25 },
+    fov = { enabled = false, radius = 150 },
+    esp = {
+        enabled = false,
+        fill = Color3.fromRGB(0, 255, 120),
+        outline = Color3.fromRGB(255, 255, 255),
+        maxDist = 1500,
+        tracers = true,
+        tagColor = Color3.fromRGB(255, 255, 255),
+    },
+    armor = { enabled = false, key = Enum.KeyCode.One, interval = 0.6 },
+    band  = { enabled = false, key = Enum.KeyCode.Two, interval = 0.6 },
+}
+
+local aimDir = Vector3.zero
+local target = nil
+local armorRunning, bandRunning = false, false
+
+-- ── helpers ─────────────────────────────────────────────────
+local function getHead(plr)
+    local c = plr.Character
+    return c and c:FindFirstChild("Head")
+end
+
+local function worldToScreen(pos)
+    local cf = Camera.CFrame
+    local rel = cf:PointToObjectSpace(pos)
+    if rel.Z >= 0 then return 0, 0, false end
+    local vp = Camera.ViewportSize
+    local fov = math.rad(Camera.FieldOfView)
+    local scale = (vp.Y / 2) / math.tan(fov / 2)
+    local x = vp.X / 2 + (rel.X / -rel.Z) * scale
+    local y = vp.Y / 2 - (rel.Y / -rel.Z) * scale
+    return x, y, true
+end
+
+local function pickTarget()
+    local vp = Camera.ViewportSize
+    local cx, cy = vp.X / 2, vp.Y / 2
+    local best, bestDist = nil, CONFIG.fov.enabled and CONFIG.fov.radius or math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then
+            local head = getHead(plr)
+            if head then
+                local sx, sy, on = worldToScreen(head.Position)
+                if on then
+                    local d = math.sqrt((sx - cx)^2 + (sy - cy)^2)
+                    if d <= bestDist then best, bestDist = plr, d end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function predictPos(plr, camPos)
+    local head = getHead(plr)
+    if not head then return nil end
+    if not CONFIG.aim.predict then return head.Position end
+    local vel = head.AssemblyLinearVelocity
+    local lead = (head.Position - camPos).Magnitude / 2000
+    return head.Position + vel * lead
+end
+
+-- ── aim loop ────────────────────────────────────────────────
+RunService.RenderStepped:Connect(function()
+    if not CONFIG.aim.enabled then return end
+    local camCFrame = Camera.CFrame
+    local camPos, camLook = camCFrame.Position, camCFrame.LookVector
+    target = pickTarget()
+    if target then
+        local tp = predictPos(target, camPos)
+        if tp then
+            local desired = (tp - camPos).Unit
+            aimDir = aimDir:Lerp(desired, 1 - CONFIG.aim.smooth)
+            Camera.CFrame = CFrame.lookAt(camPos, camPos + aimDir)
+        end
+    else
+        aimDir = camLook
+    end
+end)
+
+-- ── ESP ─────────────────────────────────────────────────────
+local CoreGui = game:GetService("CoreGui")
+local espFolder = Instance.new("Folder")
+espFolder.Name = "TusoESP"
+espFolder.Parent = (gethui and gethui()) or CoreGui
+
+local tracerFolder = Instance.new("Folder")
+tracerFolder.Name = "TusoTracers"
+tracerFolder.Parent = (gethui and gethui()) or CoreGui
+
+local espCache = {}
+local tracerLines = {}
+
+local function makeTracer(plr)
+    local line = Instance.new("Frame")
+    line.BackgroundColor3 = CONFIG.esp.fill
+    line.BorderSizePixel = 0
+    line.AnchorPoint = Vector2.new(0.5, 0.5)
+    line.Visible = false
+    line.ZIndex = 5
+    line.Parent = tracerFolder
+    tracerLines[plr] = line
+    return line
+end
+
+local function updateTracer(plr, sx, sy, onScreen)
+    local line = tracerLines[plr]
+    if not line then return end
+    if not (CONFIG.esp.enabled and CONFIG.esp.tracers and onScreen) then
+        line.Visible = false
+        return
+    end
+    local vp = Camera.ViewportSize
+    local cx, cy = vp.X / 2, vp.Y / 2
+    local dx, dy = sx - cx, sy - cy
+    local len = math.sqrt(dx*dx + dy*dy)
+    if len < 1 then line.Visible = false; return end
+    line.Size = UDim2.new(0, len, 0, 2)
+    line.Position = UDim2.new(0, cx + dx/2, 0, cy + dy/2)
+    line.Rotation = math.deg(math.atan2(dy, dx))
+    line.Visible = true
+end
+
+local function makeESP(plr)
+    if plr == LP or espCache[plr] then return end
+    local hl = Instance.new("Highlight")
+    hl.FillColor = CONFIG.esp.fill
+    hl.OutlineColor = CONFIG.esp.outline
+    hl.FillTransparency = 0.25
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = espFolder
+
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.new(0, 180, 0, 60)
+    bb.StudsOffset = Vector3.new(0, 3, 0)
+    bb.AlwaysOnTop = true
+    bb.Parent = espFolder
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size = UDim2.new(1, 0, 0, 20)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text = plr.Name
+    nameLbl.TextColor3 = CONFIG.esp.tagColor
+    nameLbl.TextStrokeTransparency = 0.2
+    nameLbl.Font = Enum.Font.GothamBold
+    nameLbl.TextSize = 14
+    nameLbl.Parent = bb
+
+    local distLbl = Instance.new("TextLabel")
+    distLbl.Size = UDim2.new(1, 0, 0, 16)
+    distLbl.Position = UDim2.new(0, 0, 0, 20)
+    distLbl.BackgroundTransparency = 1
+    distLbl.TextColor3 = Color3.fromRGB(200, 200, 200)
+    distLbl.Font = Enum.Font.Gotham
+    distLbl.TextSize = 12
+    distLbl.Parent = bb
+
+    local healthBack = Instance.new("Frame")
+    healthBack.Size = UDim2.new(1, 0, 0, 6)
+    healthBack.Position = UDim2.new(0, 0, 0, 40)
+    healthBack.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    healthBack.BorderSizePixel = 0
+    healthBack.Parent = bb
+
+    local healthBar = Instance.new("Frame")
+    healthBar.Size = UDim2.new(1, 0, 1, 0)
+    healthBar.BackgroundColor3 = Color3.fromRGB(0, 255, 120)
+    healthBar.Parent = healthBack
+
+    local line = makeTracer(plr)
+    espCache[plr] = { hl = hl, bb = bb, dist = distLbl, hbar = healthBar }
+
+    local function update()
+        local char = plr.Character
+        if not char then return end
+        local head = char:FindFirstChild("Head")
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not (head and hrp) then return end
+        local dist = (hrp.Position - Camera.CFrame.Position).Magnitude
+        local on = CONFIG.esp.enabled and dist <= CONFIG.esp.maxDist
+        hl.Enabled = on; hl.Adornee = char
+        bb.Adornee = head; bb.Enabled = on
+        if hum then
+            distLbl.Text = string.format("%d studs", math.floor(dist))
+            local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+            healthBar.Size = UDim2.new(pct, 0, 1, 0)
+            healthBar.BackgroundColor3 = Color3.fromRGB(
+                math.floor(255 * (1 - pct)), math.floor(255 * pct), 80)
+        end
+        local sx, sy, onScreen = worldToScreen(head.Position)
+        updateTracer(plr, sx, sy, onScreen and on)
+    end
+
+    plr.CharacterAdded:Connect(function()
+        task.wait(0.1)
+        local head = plr.Character and plr.Character:FindFirstChild("Head")
+        if head then bb.Adornee = head end
+    end)
+
+    RunService.Heartbeat:Connect(update)
+    update()
+end
+
+local function removeESP(plr)
+    local e = espCache[plr]
+    if e then e.hl:Destroy(); e.bb:Destroy() end
+    espCache[plr] = nil
+    if tracerLines[plr] then
+        tracerLines[plr]:Destroy(); tracerLines[plr] = nil
+    end
+end
+
+local function refreshESP()
+    for _, plr in ipairs(Players:GetPlayers()) do makeESP(plr) end
+end
+
+Players.PlayerAdded:Connect(makeESP)
+Players.PlayerRemoving:Connect(removeESP)
+refreshESP()
+
+-- ── auto-press helper ───────────────────────────────────────
+local function pressKey(key)
+    if keypress and keyrelease then
+        keypress(key); task.wait(0.05); keyrelease(key)
+    else
+        VIM:SendKeyEvent(true, key, false, game)
+        task.wait(0.05)
+        VIM:SendKeyEvent(false, key, false, game)
+    end
+end
+
+local function keyLoop(cfg, runFlag)
+    while runFlag() do
+        pressKey(cfg.key)
+        task.wait(cfg.interval)
+    end
+end
+
+-- ── GUI ─────────────────────────────────────────────────────
+local gui = Instance.new("ScreenGui")
+gui.Name = "TusoHub"
+gui.ResetOnSpawn = false
+gui.Parent = (gethui and gethui()) or CoreGui
+
+local main = Instance.new("Frame")
+main.Size = UDim2.new(0, 220, 0, 340)
+main.Position = UDim2.new(0, 20, 0, 20)
+main.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+main.BorderSizePixel = 0
+main.Active = true
+main.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = main
+
+local dragBtn = Instance.new("TextButton")
+dragBtn.Size = UDim2.new(1, 0, 0, 30)
+dragBtn.BackgroundTransparency = 1
+dragBtn.Text = "TUSO HUB"
+dragBtn.TextColor3 = Color3.fromRGB(200, 200, 210)
+dragBtn.Font = Enum.Font.GothamBold
+dragBtn.TextSize = 14
+dragBtn.AutoButtonColor = false
+dragBtn.Active = true
+dragBtn.Parent = main
+
+local dragging, dragStart, startPos
+dragBtn.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = main.Position
+    end
+end)
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+UIS.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+    or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        main.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + delta.X,
+            startPos.Y.Scale, startPos.Y.Offset + delta.Y
+        )
+    end
+end)
+
+local function makeButton(text, yPos, onClick)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -20, 0, 36)
+    btn.Position = UDim2.new(0, 10, 0, yPos)
+    btn.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
+    btn.TextColor3 = Color3.fromRGB(210, 210, 220)
+    btn.Font = Enum.Font.Gotham
+    btn.TextSize = 14
+    btn.Text = text
+    btn.AutoButtonColor = true
+    btn.Parent = main
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = btn
+    btn.MouseButton1Click:Connect(function() onClick(btn) end)
+    return btn
+end
+
+-- AIM (captured so E keybind can update it)
+local aimBtn = makeButton("AIM: OFF", 40, function(btn)
+    CONFIG.aim.enabled = not CONFIG.aim.enabled
+    btn.Text = CONFIG.aim.enabled and "AIM: ON" or "AIM: OFF"
+    btn.BackgroundColor3 = CONFIG.aim.enabled
+        and Color3.fromRGB(30, 120, 50) or Color3.fromRGB(40, 40, 48)
+    if not CONFIG.aim.enabled then target = nil; aimDir = Vector3.zero end
+end)
+
+-- E keybind toggles aim + syncs button
+UIS.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.E then
+        CONFIG.aim.enabled = not CONFIG.aim.enabled
+        aimBtn.Text = CONFIG.aim.enabled and "AIM: ON" or "AIM: OFF"
+        aimBtn.BackgroundColor3 = CONFIG.aim.enabled
+            and Color3.fromRGB(30, 120, 50) or Color3.fromRGB(40, 40, 48)
+        if not CONFIG.aim.enabled then
+            target = nil
+            aimDir = Vector3.zero
+        end
+    end
+end)
+
+-- ESP
+makeButton("ESP: OFF", 82, function(btn)
+    CONFIG.esp.enabled = not CONFIG.esp.enabled
+    btn.Text = CONFIG.esp.enabled and "ESP: ON" or "ESP: OFF"
+    btn.BackgroundColor3 = CONFIG.esp.enabled
+        and Color3.fromRGB(30, 120, 50) or Color3.fromRGB(40, 40, 48)
+    if CONFIG.esp.enabled then
+        refreshESP()
+    else
+        for _, e in pairs(espCache) do
+            e.hl.Enabled = false; e.bb.Enabled = false
+        end
+        for _, l in pairs(tracerLines) do l.Visible = false end
+    end
+end)
+
+-- FOV
+local fovFrame = Instance.new("Frame")
+fovFrame.Name = "TusoFOV"
+fovFrame.BackgroundTransparency = 1
+fovFrame.BorderSizePixel = 0
+fovFrame.Size = UDim2.new(0, CONFIG.fov.radius * 2, 0, CONFIG.fov.radius * 2)
+fovFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+fovFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+fovFrame.Visible = false
+fovFrame.Parent = gui
+
+local fovCorner = Instance.new("UICorner")
+fovCorner.CornerRadius = UDim.new(1, 0)
+fovCorner.Parent = fovFrame
+
+local fovStroke = Instance.new("UIStroke")
+fovStroke.Color = Color3.fromRGB(0, 255, 120)
+fovStroke.Thickness = 2
+fovStroke.Transparency = 0.3
+fovStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+fovStroke.Parent = fovFrame
+
+makeButton("FOV: OFF", 124, function(btn)
+    CONFIG.fov.enabled = not CONFIG.fov.enabled
+    fovFrame.Visible = CONFIG.fov.enabled
+    btn.Text = CONFIG.fov.enabled and "FOV: ON" or "FOV: OFF"
+    btn.BackgroundColor3 = CONFIG.fov.enabled
+        and Color3.fromRGB(30, 120, 50) or Color3.fromRGB(40, 40, 48)
+end)
+
+-- AUTO ARMOR
+makeButton("AUTO ARMOR: OFF", 166, function(btn)
+    CONFIG.armor.enabled = not CONFIG.armor.enabled
+    btn.Text = CONFIG.armor.enabled and "AUTO ARMOR: ON" or "AUTO ARMOR: OFF"
+    btn.BackgroundColor3 = CONFIG.armor.enabled
+        and Color3.fromRGB(30, 120, 50) or Color3.fromRGB(40, 40, 48)
+    if CONFIG.armor.enabled then
+        armorRunning = true
+        task.spawn(function() keyLoop(CONFIG.armor, function() return armorRunning end) end)
+    else
+        armorRunning = false
+    end
+end)
+
+-- AUTO BANDAGE
+makeButton("AUTO BANDAGE: OFF", 208, function(btn)
+    CONFIG.band.enabled = not CONFIG.band.enabled
+    btn.Text = CONFIG.band.enabled and "AUTO BANDAGE: ON" or "AUTO BANDAGE: OFF"
+    btn.BackgroundColor3 = CONFIG.band.enabled
+        and Color3.fromRGB(30, 120, 50) or Color3.fromRGB(40, 40, 48)
+    if CONFIG.band.enabled then
+        bandRunning = true
+        task.spawn(function() keyLoop(CONFIG.band, function() return bandRunning end) end)
+    else
+        bandRunning = false
+    end
+end)
+
+-- REJOIN
+local function rejoin()
+    local ok = pcall(function() TS:Teleport(game.PlaceId, LP) end)
+    if not ok then pcall(function() game:Shutdown() end) end
+end
+
+makeButton("REJOIN", 250, function(btn)
+    btn.Text = "REJOINING..."
+    btn.BackgroundColor3 = Color3.fromRGB(120, 120, 30)
+    rejoin()
+end)
+
+-- SERVER HOP
+local function serverHop()
+    local ok, data = pcall(function()
+        local url = string.format(
+            "https://games.roblox.com/v1/games/%d/servers/Public?limit=100",
+            game.PlaceId)
+        return HttpService:JSONDecode(HttpService:GetAsync(url))
+    end)
+    if ok and data and data.data then
+        local list = {}
+        for _, s in ipairs(data.data) do
+            if s.playing < s.maxPlayers and s.id ~= game.JobId then
+                table.insert(list, s.id)
+            end
+        end
+        if #list > 0 then
+            local pick = list[math.random(1, #list)]
+            pcall(function() TS:TeleportToPlaceInstance(game.PlaceId, pick, LP) end)
+            return
+        end
+    end
+    rejoin()
+end
+
+makeButton("SERVER HOP", 292, function(btn)
+    btn.Text = "HOPPING..."
+    btn.BackgroundColor3 = Color3.fromRGB(120, 120, 30)
+    serverHop()
+end)
+
+-- HIDE / SHOW
+local hidden = false
+local hideBtn = makeButton("HIDE HUB", 334, function(btn)
+    hidden = not hidden
+    for _, child in ipairs(main:GetChildren()) do
+        if child ~= dragBtn and child ~= btn and child:IsA("GuiObject") then
+            child.Visible = not hidden
+        end
+    end
+    btn.Text = hidden and "SHOW HUB" or "HIDE HUB"
+    btn.Position = hidden and UDim2.new(0, 10, 0, 4) or UDim2.new(0, 10, 0, 334)
+    main.Size = hidden and UDim2.new(0, 120, 0, 40) or UDim2.new(0, 220, 0, 340)
+    dragBtn.Visible = not hidden
+end)
