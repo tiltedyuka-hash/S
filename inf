@@ -1,0 +1,264 @@
+-- Tuso Hub: NoClip + Speed + Infinite Jump (Fixed)
+-- Executor environment
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ============ CONFIG ============
+local Config = {
+    NoClip = false,
+    SpeedHack = false,
+    SpeedValue = 16,
+    InfiniteJump = false,
+}
+
+-- ============ NO CLIP ============
+local function applyNoClip()
+    local char = LocalPlayer.Character
+    if not char then return end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = not Config.NoClip
+        end
+    end
+end
+
+RunService.Stepped:Connect(function()
+    if Config.NoClip then
+        applyNoClip()
+    end
+end)
+
+-- ============ SPEED HACK ============
+-- Use RenderStepped + force WalkSpeed and JumpPower every frame
+local function applySpeed()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    if Config.SpeedHack then
+        -- Force override every frame so game scripts can't slow it down
+        if hum.WalkSpeed ~= Config.SpeedValue then
+            hum.WalkSpeed = Config.SpeedValue
+        end
+        -- Some games use JumpPower, keep it normal unless overridden
+    else
+        if hum.WalkSpeed ~= 16 then
+            hum.WalkSpeed = 16
+        end
+    end
+end
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+    task.wait(0.2)
+    applySpeed()
+end)
+
+-- Re-apply on every render frame — faster than Heartbeat
+RunService.RenderStepped:Connect(function()
+    if Config.SpeedHack then
+        applySpeed()
+    end
+end)
+
+-- ============ INFINITE JUMP ============
+-- Method 1: Hook JumpRequest
+UserInputService.JumpRequest:Connect(function()
+    if not Config.InfiniteJump then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    -- Reset state then jump
+    hum:ChangeState(Enum.HumanoidStateType.Jumping)
+end)
+
+-- Method 2: Also detect spacebar press as fallback (for games blocking JumpRequest)
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if not Config.InfiniteJump then return end
+    if input.KeyCode == Enum.KeyCode.Space then
+        local char = LocalPlayer.Character
+        if not char then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            -- Force jumping state + reset floor material to fool game checks
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+    end
+end)
+
+-- ============ UI ============
+local ui = Instance.new("ScreenGui")
+ui.Name = "TusoHub"
+ui.ResetOnSpawn = false
+ui.Parent = (pcall(function() return CoreGui end) and CoreGui) or LocalPlayer:WaitForChild("PlayerGui")
+
+local main = Instance.new("Frame")
+main.Size = UDim2.new(0, 300, 0, 340)
+main.Position = UDim2.new(0, 20, 0, 80)
+main.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+main.BorderSizePixel = 0
+main.Active = true
+main.Draggable = true
+main.Parent = ui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = main
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 40)
+title.BackgroundTransparency = 1
+title.Text = "  TUSO HUB"
+title.TextColor3 = Color3.fromRGB(230, 230, 240)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 15
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = main
+
+local function makeToggle(y, label, key)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -20, 0, 40)
+    row.Position = UDim2.new(0, 10, 0, y)
+    row.BackgroundTransparency = 1
+    row.Parent = main
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -60, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = label
+    lbl.TextColor3 = Color3.fromRGB(200, 200, 210)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 13
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local sw = Instance.new("Frame")
+    sw.Size = UDim2.new(0, 44, 0, 22)
+    sw.Position = UDim2.new(1, -44, 0.5, -11)
+    sw.BackgroundColor3 = Color3.fromRGB(40, 38, 52)
+    sw.BorderSizePixel = 0
+    sw.Parent = row
+    local swc = Instance.new("UICorner")
+    swc.CornerRadius = UDim.new(1, 0)
+    swc.Parent = sw
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 18, 0, 18)
+    knob.Position = UDim2.new(0, 2, 0.5, -9)
+    knob.BackgroundColor3 = Color3.fromRGB(220, 220, 230)
+    knob.BorderSizePixel = 0
+    knob.Parent = sw
+    local kc = Instance.new("UICorner")
+    kc.CornerRadius = UDim.new(1, 0)
+    kc.Parent = knob
+
+    local function refresh()
+        local on = Config[key]
+        sw.BackgroundColor3 = on and Color3.fromRGB(120, 80, 220) or Color3.fromRGB(40, 38, 52)
+        knob.Position = on and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+        if key == "NoClip" then applyNoClip() end
+        if key == "SpeedHack" then applySpeed() end
+    end
+    refresh()
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 1, 0)
+    btn.BackgroundTransparency = 1
+    btn.Text = ""
+    btn.Parent = row
+    btn.MouseButton1Click:Connect(function()
+        Config[key] = not Config[key]
+        refresh()
+    end)
+end
+
+makeToggle(46, "No Clip", "NoClip")
+makeToggle(90, "Speed Hack", "SpeedHack")
+makeToggle(134, "Infinite Jump", "InfiniteJump")
+
+local sliderLabel = Instance.new("TextLabel")
+sliderLabel.Size = UDim2.new(1, -20, 0, 24)
+sliderLabel.Position = UDim2.new(0, 10, 0, 182)
+sliderLabel.BackgroundTransparency = 1
+sliderLabel.Text = "Speed: 16"
+sliderLabel.TextColor3 = Color3.fromRGB(200, 200, 210)
+sliderLabel.Font = Enum.Font.Gotham
+sliderLabel.TextSize = 13
+sliderLabel.TextXAlignment = Enum.TextXAlignment.Left
+sliderLabel.Parent = main
+
+local sliderBg = Instance.new("Frame")
+sliderBg.Size = UDim2.new(1, -20, 0, 8)
+sliderBg.Position = UDim2.new(0, 10, 0, 216)
+sliderBg.BackgroundColor3 = Color3.fromRGB(40, 38, 52)
+sliderBg.BorderSizePixel = 0
+sliderBg.Parent = main
+local sbgC = Instance.new("UICorner")
+sbgC.CornerRadius = UDim.new(1, 0)
+sbgC.Parent = sliderBg
+
+local sliderFill = Instance.new("Frame")
+sliderFill.Size = UDim2.new(0.08, 0, 1, 0)
+sliderFill.BackgroundColor3 = Color3.fromRGB(120, 80, 220)
+sliderFill.BorderSizePixel = 0
+sliderFill.Parent = sliderBg
+local sfillC = Instance.new("UICorner")
+sfillC.CornerRadius = UDim.new(1, 0)
+sfillC.Parent = sliderFill
+
+local sliderKnob = Instance.new("Frame")
+sliderKnob.Size = UDim2.new(0, 16, 0, 16)
+sliderKnob.Position = UDim2.new(0.08, -8, 0.5, -8)
+sliderKnob.BackgroundColor3 = Color3.fromRGB(230, 230, 240)
+sliderKnob.BorderSizePixel = 0
+sliderKnob.Parent = sliderBg
+local skC = Instance.new("UICorner")
+skC.CornerRadius = UDim.new(1, 0)
+skC.Parent = sliderKnob
+
+local dragging = false
+local function updateSlider(inputX)
+    local absX = sliderBg.AbsolutePosition.X
+    local width = sliderBg.AbsoluteSize.X
+    local pct = math.clamp((inputX - absX) / width, 0, 1)
+    local value = math.round(1 + pct * 199)
+    Config.SpeedValue = value
+    sliderLabel.Text = "Speed: " .. value
+    sliderFill.Size = UDim2.new(pct, 0, 1, 0)
+    sliderKnob.Position = UDim2.new(pct, -8, 0.5, -8)
+    applySpeed()
+end
+
+sliderBg.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        updateSlider(input.Position.X)
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        updateSlider(input.Position.X)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode.Insert then
+        main.Visible = not main.Visible
+    end
+end)
